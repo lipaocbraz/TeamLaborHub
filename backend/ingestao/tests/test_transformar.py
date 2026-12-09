@@ -268,3 +268,42 @@ def test_apelidos_conhecidos():
     assert not d.loc["UX Designer"].exato
     assert not d.loc["Cientista de Dados"].exato
     assert not d.loc["DevOps"].exato
+
+
+def test_salario_absurdo_nao_entra_na_mediana_mas_conta_a_admissao():
+    """Um salario de R$ 2,2 bilhao nao pode envenenar a mediana.
+
+    Esse valor e real: aparece na competencia 202605 do CAGED, num total de
+    4.341.646 linhas. Alem de estourar numeric(10,2) na carga, ele destruiria
+    o p75 de qualquer celula com pouca gente.
+
+    O tratamento e o mesmo do salario zero: a movimentacao conta, o valor nao.
+    """
+    df = _linhas([
+        ("202605", 260720, 212405, "J", ADMISSAO, 3000.0, 1),
+        ("202605", 260720, 212405, "J", ADMISSAO, 4000.0, 1),
+        ("202605", 260720, 212405, "J", ADMISSAO, 5000.0, 1),
+        ("202605", 260720, 212405, "J", ADMISSAO, 2_200_000_000.0, 1),
+    ])
+    r = agregar(df).iloc[0]
+
+    # as quatro admissoes contam: a contratacao aconteceu
+    assert r.admissoes == 4
+    # mas a mediana e das tres plausiveis
+    assert r.salario_mediano == 4000.0
+    # e o p75 nao foi para o espaco
+    assert r.salario_p75 <= 5000.0
+    # a amostra de salario exclui o absurdo
+    assert r.amostra == 3
+
+
+def test_teto_de_salario_nao_corta_salario_alto_de_verdade():
+    """R$ 120 mil por mes e alto, mas e plausivel, e tem de entrar."""
+    df = _linhas([
+        ("202605", 260720, 212405, "J", ADMISSAO, 40_000.0, 1),
+        ("202605", 260720, 212405, "J", ADMISSAO, 80_000.0, 1),
+        ("202605", 260720, 212405, "J", ADMISSAO, 120_000.0, 1),
+    ])
+    r = agregar(df).iloc[0]
+    assert r.amostra == 3
+    assert r.salario_mediano == 80_000.0

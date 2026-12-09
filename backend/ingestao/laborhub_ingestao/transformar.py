@@ -28,6 +28,36 @@ COLUNAS = [
 ADMISSAO = 1
 DESLIGAMENTO = -1
 
+# Teto de plausibilidade do salario mensal declarado.
+#
+# O layout do CAGED declara a coluna como <999999999,99>, mas o dado real
+# passa disso: em 202605 aparece um registro de R$ 2.200.000.000 num total de
+# 4.341.646 linhas. Isso estourava a carga com "numeric field overflow".
+#
+# Alargar a coluna resolveu o estouro (ver sql/004), mas nao o problema: um
+# salario de R$ 4 milhoes nao quebra mais nada e ainda envenena o p75 de
+# qualquer celula com pouca gente. Por isso ha tambem este teto.
+#
+# R$ 1 milhao por mes e generoso de proposito: nao exclui executivo nenhum
+# de verdade e pega so o que e claramente lixo de digitacao. Em 202605 sao
+# 69 linhas de 4,3 milhoes, ou 0,0016%.
+#
+# A linha NAO e descartada: ela continua contando a movimentacao, porque a
+# contratacao aconteceu. So o valor do salario e ignorado, do mesmo jeito que
+# ja se faz com salario zero. Quantas vezes isso acontece fica registrado no
+# log da ingestao.
+TETO_SALARIO = 1_000_000
+
+
+def _br(valor: float) -> str:
+    """Formata no padrao brasileiro: 2.200.000.000,00.
+
+    Trocar "," por "." direto num f-string de milhar nao funciona: o ponto
+    decimal tambem vira ponto de milhar e sai "2.200.000.000.00". Aqui os
+    dois separadores sao trocados de uma vez, por isso o marcador temporario.
+    """
+    return f"{valor:,.2f}".replace(",", "\x00").replace(".", ",").replace("\x00", ".")
+
 
 def ibge_para_caged(cod_ibge: int | str) -> int:
     """Converte codigo IBGE (7 digitos) para o do CAGED (6 digitos).
@@ -115,7 +145,18 @@ def agregar(bruto: pd.DataFrame) -> pd.DataFrame:
     # Salario zero ou negativo nao e salario: e registro sem informacao.
     # Mantemos a linha para contar a movimentacao, mas o valor nao entra na
     # mediana, senao a mediana desaba.
-    salario_valido = df["salario"].where(df["salario"] > 0)
+    #
+    # O teto trata o outro extremo, pelo mesmo motivo e do mesmo jeito: ver
+    # TETO_SALARIO. Os dois juntos sao "o valor nao serve, a movimentacao sim".
+    plausivel = (df["salario"] > 0) & (df["salario"] <= TETO_SALARIO)
+    absurdos = int((df["salario"] > TETO_SALARIO).sum())
+    if absurdos:
+        log.warning(
+            "%d salarios acima de R$ %s ignorados (o maior: R$ %s); "
+            "a movimentacao continua contando",
+            absurdos, _br(TETO_SALARIO), _br(df["salario"].max()),
+        )
+    salario_valido = df["salario"].where(plausivel)
 
     # So admissoes entram no calculo de salario. O salario de um desligamento
     # e o que a pessoa ganhava ao sair, que e outra coisa: misturar os dois na
